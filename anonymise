@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+
+# Usage:
+#   ./anonymise input.json output.json property_path fake_data_file
+#   ./anonymise input.json output.json people.FirstName fakeData/firstNames.txt
+#   ./anonymise input.json output.json FirstName fakeData/lastNames.txt
+
+set -euo pipefail
+
+# Source common utilities
+source "$(dirname "$0")/utils.sh"
+
+INPUT_FILE="${1:-}"
+OUTPUT_FILE="${2:-}"
+PROPERTY_PATH="${3:-}"
+FAKE_DATA_FILE="${4:-}"
+
+# Validate inputs
+validate_input_file "$INPUT_FILE"
+validate_required_param "$PROPERTY_PATH" "Property path"
+validate_required_param "$FAKE_DATA_FILE" "Fake data file"
+
+if [[ ! -f "$FAKE_DATA_FILE" ]]; then
+  echo "❌ Fake data file not found: $FAKE_DATA_FILE" >&2
+  exit 1
+fi
+
+# Setup cleanup and output handling
+setup_cleanup_trap
+setup_output_file "$INPUT_FILE" "$OUTPUT_FILE"
+
+# Read fake data and convert to JSON, filtering out EOF and empty lines
+FAKE_DATA_JSON=$(grep -v '^EOF$' "$FAKE_DATA_FILE" | grep -v '^$' | jq -R . | jq -s .)
+
+echo "🔄 Anonymizing '$PROPERTY_PATH' using fake data from '$FAKE_DATA_FILE'..."
+
+# Determine if property path contains dots (nested property)
+if [[ "$PROPERTY_PATH" == *.* ]]; then
+  # Handle nested property path like "people.FirstName"
+  ROOT_PROPERTY="${PROPERTY_PATH%%.*}"
+  NESTED_PROPERTY="${PROPERTY_PATH#*.}"
+  
+  jq --argjson fake_data "$FAKE_DATA_JSON" \
+     --arg root_prop "$ROOT_PROPERTY" \
+     --arg nested_prop "$NESTED_PROPERTY" '
+    # Get the original data
+    . as $input |
+    # Extract all unique values for the nested property first
+    [.[$root_prop][] | .[$nested_prop] // empty | select(. != null and . != "")] | unique as $found_values |
+    # Create mapping of original values to fake values
+    ($found_values | to_entries | map({key: .value, value: $fake_data[.key % ($fake_data | length)]})) as $value_map |
+    # Apply replacements to the original data
+    $input | .[$root_prop] = (.[$root_prop] | map(
+      if has($nested_prop) and .[$nested_prop] != null and .[$nested_prop] != "" then
+        .[$nested_prop] as $original_value |
+        . + {($nested_prop): ($value_map | map(select(.key == $original_value)) | .[0].value // $original_value)}
+      else
+        .
+      end
+    ))
+  ' "$INPUT_FILE" > "$FINAL_OUTPUT"
+else
+  # Handle simple property path - check if root is array or object
+  jq --argjson fake_data "$FAKE_DATA_JSON" \
+     --arg prop "$PROPERTY_PATH" '
+    # Store the original input
+    . as $input |
+    # Determine if root is array or object and extract values accordingly
+    if type == "array" then
+      # Root is array, extract property from each object
+      [$input[] | .[$prop] // empty | select(. != null and . != "")] | unique as $found_values |
+      # Create mapping of original values to fake values  
+      ($found_values | to_entries | map({key: .value, value: $fake_data[.key % ($fake_data | length)]})) as $value_map |
+      # Apply replacements to array of objects
+      $input | map(
+        if type == "object" and has($prop) and .[$prop] != null and .[$prop] != "" then
+          .[$prop] as $original_value |
+          . + {($prop): ($value_map | map(select(.key == $original_value)) | .[0].value // $original_value)}
+        else
+          .
+        end
+      )
+    else
+      # Root is object, extract from property array
+      [$input.[$prop][] // empty | select(. != null and . != "")] | unique as $found_values |
+      # Create mapping of original values to fake values  
+      ($found_values | to_entries | map({key: .value, value: $fake_data[.key % ($fake_data | length)]})) as $value_map |
+      # Apply replacements to object property
+      $input | .[$prop] |= map(
+        . as $original_value |
+        if $original_value != null and $original_value != "" then
+          ($value_map | map(select(.key == $original_value)) | .[0].value // $original_value)
+        else
+          $original_value
+        end
+      )
+    end
+  ' "$INPUT_FILE" > "$FINAL_OUTPUT"
+fi
+
+# Finalize output
+finalize_output_file "$INPUT_FILE" "$OUTPUT_FILE"
+
+echo "✅ Anonymization complete → $OUTPUT_FILE"
+
+# Show summary of replacements
+if [[ "$PROPERTY_PATH" == *.* ]]; then
+  ROOT_PROPERTY="${PROPERTY_PATH%%.*}"
+  NESTED_PROPERTY="${PROPERTY_PATH#*.}"
+  UNIQUE_VALUES=$(jq -r --arg root_prop "$ROOT_PROPERTY" --arg nested_prop "$NESTED_PROPERTY" '[.[$root_prop][] | .[$nested_prop] // empty | select(. != null and . != "")] | unique | length' "$INPUT_FILE")
+else
+  UNIQUE_VALUES=$(jq -r --arg prop "$PROPERTY_PATH" 'if type == "array" then [.[] | .[$prop] // empty | select(. != null and . != "")] | unique | length else [.[$prop][] // empty | select(. != null and . != "")] | unique | length end' "$INPUT_FILE")
+fi
+
+echo "📊 Summary:"
+echo "   Property: $PROPERTY_PATH"
+echo "   Unique values found: $UNIQUE_VALUES"
+echo "   Fake values available: $(grep -v '^EOF$' "$FAKE_DATA_FILE" | grep -v '^$' | wc -l | tr -d ' ')"

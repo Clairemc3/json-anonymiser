@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+
+# Usage:
+#   ./anonymise_emails.sh input.json output.json
+
+set -euo pipefail
+
+# Source common utilities
+source "$(dirname "$0")/utils.sh"
+
+INPUT_FILE="${1:-}"
+OUTPUT_FILE="${2:-}"
+FAKE_EMAILS_FILE="fakeData/emails.txt"
+
+# Validate inputs
+validate_input_file "$INPUT_FILE"
+
+if [[ ! -f "$FAKE_EMAILS_FILE" ]]; then
+  echo "❌ Fake emails file not found: $FAKE_EMAILS_FILE" >&2
+  exit 1
+fi
+
+# Setup cleanup and output handling
+setup_cleanup_trap
+setup_output_file "$INPUT_FILE" "$OUTPUT_FILE"
+
+# Email regex pattern
+EMAIL_REGEX="[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"
+
+# Read fake emails and convert directly to JSON, filtering out EOF and empty lines
+FAKE_EMAILS_JSON=$(grep -v '^EOF$' "$FAKE_EMAILS_FILE" | grep -v '^$' | jq -R . | jq -s .)
+
+echo "📧 Anonymizing email addresses using fake emails..."
+
+# jq script to recursively find and replace email addresses
+jq --argjson fake_emails "$FAKE_EMAILS_JSON" --arg email_regex "$EMAIL_REGEX" '
+  # Counter for cycling through fake emails
+  def anonymize_emails:
+    . as $input |
+    # Extract all unique email addresses first
+    [.. | strings | select(test($email_regex))] | unique as $found_emails |
+    # Create mapping of original emails to fake emails
+    ($found_emails | to_entries | map({key: .value, value: $fake_emails[.key % ($fake_emails | length)]})) as $email_map |
+    # Apply replacements recursively
+    $input | walk(
+      if type == "string" and test($email_regex) then
+        . as $email |
+        ($email_map | map(select(.key == $email)) | .[0].value // $email)
+      else
+        .
+      end
+    );
+  
+  anonymize_emails
+' "$INPUT_FILE" > "$FINAL_OUTPUT"
+
+# Finalize output
+finalize_output_file "$INPUT_FILE" "$OUTPUT_FILE"
+
+echo "✅ Email anonymization complete → $OUTPUT_FILE"
+
+# Show summary of replacements
+echo "📊 Summary:"
+echo "   Original emails found: $(jq -r --arg email_regex "$EMAIL_REGEX" '[.. | strings | select(test($email_regex))] | unique | length' "$INPUT_FILE")"
+echo "   Fake emails available: $(grep -v '^EOF$' "$FAKE_EMAILS_FILE" | grep -v '^$' | wc -l | tr -d ' ')"

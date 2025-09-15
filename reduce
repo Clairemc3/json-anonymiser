@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+
+# Usage:
+#   ./reduce.sh input.json output.json people 50
+#   ./reduce.sh input.json output.json data.people 10
+
+set -euo pipefail
+
+# Source common utilities
+source "$(dirname "$0")/utils.sh"
+
+INPUT_FILE="${1:-}"
+OUTPUT_FILE="${2:-}"
+PROPERTY_PATH="${3:-}"
+LIMIT="${4:-}"
+
+# Validate inputs
+validate_input_file "$INPUT_FILE"
+validate_required_param "$PROPERTY_PATH" "Property path"
+validate_positive_integer "$LIMIT" "Limit"
+
+# Setup cleanup and output handling
+setup_cleanup_trap
+setup_output_file "$INPUT_FILE" "$OUTPUT_FILE"
+
+# Convert dot path to jq syntax
+JQ_PATH=".$(echo "$PROPERTY_PATH" | sed 's/\././g')"
+
+# Apply reduction
+jq --argjson limit "$LIMIT" "$JQ_PATH |= .[0:\$limit]" "$INPUT_FILE" > "$FINAL_OUTPUT"
+
+# Finalize output
+finalize_output_file "$INPUT_FILE" "$OUTPUT_FILE"
+
+echo "✅ Reduced '$PROPERTY_PATH' to $LIMIT items → $OUTPUT_FILE"
