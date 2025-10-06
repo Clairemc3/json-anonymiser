@@ -3,6 +3,7 @@
 # Usage:
 #   ./reduce.sh input.json output.json people 50
 #   ./reduce.sh input.json output.json data.people 10
+#   ./reduce.sh input.json output.json 50    (reduces root array)
 
 set -euo pipefail
 
@@ -11,25 +12,35 @@ source "$(dirname "$0")/utils.sh"
 
 INPUT_FILE="${1:-}"
 OUTPUT_FILE="${2:-}"
-PROPERTY_PATH="${3:-}"
-LIMIT="${4:-}"
+
+# Handle optional property path - if 3rd arg is a number, it's the limit
+if [[ "${3:-}" =~ ^[0-9]+$ ]]; then
+  PROPERTY_PATH=""
+  LIMIT="${3:-}"
+else
+  PROPERTY_PATH="${3:-}"
+  LIMIT="${4:-}"
+fi
 
 # Validate inputs
 validate_input_file "$INPUT_FILE"
-validate_required_param "$PROPERTY_PATH" "Property path"
 validate_positive_integer "$LIMIT" "Limit"
 
 # Setup cleanup and output handling
 setup_cleanup_trap
 setup_output_file "$INPUT_FILE" "$OUTPUT_FILE"
 
-# Convert dot path to jq syntax
-JQ_PATH=".$(echo "$PROPERTY_PATH" | sed 's/\././g')"
-
-# Apply reduction
-jq --argjson limit "$LIMIT" "$JQ_PATH |= .[0:\$limit]" "$INPUT_FILE" > "$FINAL_OUTPUT"
+# Apply reduction based on whether property path is provided
+if [[ -n "$PROPERTY_PATH" ]]; then
+  # Convert dot path to jq syntax and reduce specific property
+  JQ_PATH=".$(echo "$PROPERTY_PATH" | sed 's/\././g')"
+  jq --argjson limit "$LIMIT" "$JQ_PATH |= .[0:\$limit]" "$INPUT_FILE" > "$FINAL_OUTPUT"
+  echo "✅ Reduced '$PROPERTY_PATH' to $LIMIT items → $OUTPUT_FILE"
+else
+  # Reduce root array directly
+  jq --argjson limit "$LIMIT" ".[0:\$limit]" "$INPUT_FILE" > "$FINAL_OUTPUT"
+  echo "✅ Reduced root array to $LIMIT items → $OUTPUT_FILE"
+fi
 
 # Finalize output
 finalize_output_file "$INPUT_FILE" "$OUTPUT_FILE"
-
-echo "✅ Reduced '$PROPERTY_PATH' to $LIMIT items → $OUTPUT_FILE"
